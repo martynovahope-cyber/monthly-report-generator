@@ -223,6 +223,8 @@ input[type=file]{display:none}
     <div class="file-item" id="fi-funnel-new"><div class="file-dot missing" id="fd-funnel-new"></div><span class="file-name">Monthly_Engagement_Depth_New_users</span><span class="file-status missing" id="fs-funnel-new">очікується</span></div>
     <div class="file-item" id="fi-funnel-wau"><div class="file-dot missing" id="fd-funnel-wau"></div><span class="file-name">Monthly_Engagement_Depth_Active_Users_(MAU)</span><span class="file-status missing" id="fs-funnel-wau">очікується</span></div>
     <div class="file-item" id="fi-sessions"><div class="file-dot missing" id="fd-sessions"></div><span class="file-name">Monthly_Sessions (query 12179)</span><span class="file-status missing" id="fs-sessions">очікується</span></div>
+    <div class="file-item" id="fi-bots"><div class="file-dot missing" id="fd-bots"></div><span class="file-name">Monthly_Web_Bots_Estimate (query 12316, необов'язково)</span><span class="file-status missing" id="fs-bots">очікується</span></div>
+    <div class="file-item" id="fi-webroles"><div class="file-dot missing" id="fd-webroles"></div><span class="file-name">Monthly_Web_Reactions_by_Role (query 12317, необов'язково)</span><span class="file-status missing" id="fs-webroles">очікується</span></div>
     <div class="file-item" id="fi-active"><div class="file-dot missing" id="fd-active"></div><span class="file-name">Monthly_Active_Audience</span><span class="file-status missing" id="fs-active">очікується</span></div>
   </div>
 
@@ -513,7 +515,9 @@ const FILE_MAP = {
   'ugc':        /UGC|Comments_Chats/i,
   'subs':       /Social_sub/i,
   'reactions':  /Social_React/i,
-  'active':     /Active.?Audience/i
+  'active':     /Active.?Audience/i,
+  'bots':       /Web_Bots/i,
+  'webroles':   /Web_Reactions_by_Role/i
 };
 
 const loaded = {};
@@ -654,7 +658,7 @@ function monthLabelOf(ws){ return UA_MONTHS_NOM[parseInt(ws.slice(5,7),10)-1] + 
 function reportMonths(){
   let common = null;
   Object.keys(loaded).forEach(k=>{
-    if(k==='retention') return;
+    if(k==='retention' || k==='webroles' || k==='bots') return;
     const ms = new Set((loaded[k]||[]).map(r=>r.week_str).filter(Boolean));
     common = common ? new Set([...common].filter(m=>ms.has(m))) : ms;
   });
@@ -808,6 +812,27 @@ function streakFromTo(values, s, fmtFn){
   return `${fmtFn(pts[0])}→${fmtFn(pts[pts.length-1])}`;
 }
 const fmtPctVal = v=>v.toFixed(1)+'%';
+// Web без ботів для того самого streak-вікна: значення мінус оцінка ботів (query 12316) за кожен місяць.
+// Порожньо, якщо 12316 не завантажено або бракує хоч одного місяця вікна. Ботів НЕ фільтруємо (рішення 2026-10-12), лише підказка.
+function webBotsMap(field){
+  if(typeof loaded==='undefined' || !loaded.bots) return null;
+  const m = {};
+  loaded.bots.forEach(r=>{ if(r.dimension==='Web' && !r.app_name && r[field]!=null && r[field]!=='') m[r.week_str] = n(r[field]); });
+  return m;
+}
+function botAdjSuffix(values, weeks, s, field){
+  const m = webBotsMap(field);
+  if(!m || !values || !weeks) return '';
+  const idx = [];
+  values.forEach((v,i)=>{ if(v!=null) idx.push(i); });
+  const win = idx.slice(-(s.weeksInARow+1));
+  if(win.length<2) return '';
+  const adj = win.map(i=> m[weeks[i]]==null ? null : values[i]-m[weeks[i]]);
+  if(adj.some(v=>v==null || v<=0)) return '';
+  const rp = (adj[adj.length-1]-adj[0])/Math.abs(adj[0])*100;
+  return ` · без ботів ${fmtBig(adj[0])}→${fmtBig(adj[adj.length-1])} (${rp>0?'+':''}${rp.toFixed(1)}%)`;
+}
+const WEB_BOTS_NOTE = ' — на показник впливають боти (оцінка в «Аналізі»)';
 
 // ── Deep Analysis ────────────────────────────────────────
 function generateDeepAnalysis(D){
@@ -894,8 +919,10 @@ function generateDeepAnalysis(D){
     {dim:'web',     lbl:'Web',     retKey:'web_retention',     wauKey:'web_wau'},
   ].forEach(({lbl, retKey, wauKey})=>{
     if(!D.ret || !D.ret.trends || !D.eng || !D.eng.trends) return;
-    const retT = (D.ret.trends[retKey]||[]).filter(v=>v!=null);
-    const wauT = (D.eng.trends[wauKey]||[]).filter(v=>v!=null);
+    // лише останні 3 місяці: інакше при завантаженні 6–10 місяців картка ловить давній ріст (напр. хвилю ЧС),
+    // хоча зараз MAU падає (2026-11-09)
+    const retT = (D.ret.trends[retKey]||[]).filter(v=>v!=null).slice(-3);
+    const wauT = (D.eng.trends[wauKey]||[]).filter(v=>v!=null).slice(-3);
     if(retT.length<2 || wauT.length<2) return;
     const retDelta = retT[retT.length-1] - retT[0];
     const wauGrowth = (wauT[wauT.length-1]-wauT[0])/wauT[0]*100;
@@ -1089,7 +1116,7 @@ function analyzeAll(){
   if(loaded.active){
     const rows = _ALL(loaded.active);
     const top = topRow(rows);
-    const activeCats = ['comment','reaction','follow','thread','post','blog','poll_match','chat','active'];
+    const activeCats = ['comment','reaction','follow','thread','post','blog','poll_match','chat','chat_reaction','active'];
     D.active = {
       clubs: top('Clubs')[0]||{}, flagman: top('Flagman')[0]||{}, league: top('League')[0]||{}, web: top('Web')[0]||{},
       clubApps: appRows(rows,'Clubs'), flagmanApps: appRows(rows,'Flagman'), leagueApps: appRows(rows,'League'), webApps: appRows(rows,'Web'),
@@ -1135,7 +1162,44 @@ function analyzeAll(){
 
   // ── REACTIONS ──
   if(loaded.reactions){
-    const rows = _ALL(loaded.reactions);
+    let rows = _ALL(loaded.reactions);
+    // Web: реальні користувачі окремо від модераторів (query 12317, з 04.11.2026). Цифри реальних підміняють колонки
+    // 11855 у Web-рядках, тож картки, drill-down, тренди й алерти Web далі рахують реальних; модератори лишаються в mod_*.
+    // Застосовується лише коли є всі місяці, інакше тренд змішав би дві бази. Копії рядків, щоб loaded лишався незмінним.
+    if(loaded.webroles){
+      const roleKey = r => r.week_str+'|'+r.app_name;
+      const roleMap = {};
+      loaded.webroles.forEach(r=>{ if(r.dimension==='Web') roleMap[roleKey(r)] = r; });
+      const missing = [...new Set(rows.filter(r=>r.dimension==='Web' && r.app_name==='' && !roleMap[roleKey(r)]).map(r=>r.week_str))].sort();
+      D.webRoles = {missingWeeks: missing, applied: missing.length===0};
+      if(D.webRoles.applied){
+        const momOf = (cur,prev) => n(prev)>0 ? Math.round((n(cur)-n(prev))/n(prev)*1000)/10 : '';
+        rows = rows.map(r=>{
+          const m = r.dimension==='Web' ? roleMap[roleKey(r)] : null;
+          if(!m) return r;
+          const c = {...r};
+          ['likes','dislikes'].forEach(kind=>{
+            ['total','posts','comments','threads'].forEach(f=>{
+              c[kind+'_'+f] = m['real_'+kind+'_'+f];
+              c['mod_'+kind+'_'+f] = m['mod_'+kind+'_'+f];
+            });
+            c[kind+'_total_prev'] = m['real_'+kind+'_total_prev'];
+            c[kind+'_wow_pct'] = momOf(m['real_'+kind+'_total'], m['real_'+kind+'_total_prev']);
+            c['mod_'+kind+'_wow_pct'] = momOf(m['mod_'+kind+'_total'], m['mod_'+kind+'_total_prev']);
+          });
+          c.liking_users = m.real_liking_users;
+          c.disliking_users = m.real_disliking_users;
+          c.mod_liking_users = m.mod_liking_users;
+          return c;
+        });
+      }
+    }
+    // Реакції в чатах (chat_likes/chat_dislikes, query 11855 з 19.10.2026; iOS з 30.09.2026, Android з 26.10.2026). У старих CSV колонок нема:
+    // до вересня 2026 це справжній 0, з вересня — дані невідомі (null, щоб не малювати фейковий 0).
+    rows.forEach(r=>{
+      if(r.chat_likes!==undefined) r.chat_reactions = n(r.chat_likes)+n(r.chat_dislikes);
+      else r.chat_reactions = r.week_str < '2026-09-01' ? 0 : null;
+    });
     const top = topRow(rows);
     const reactWeeks = lastWeeks(rows);
     const _clubPollMap = {}, _flagPollMap = {}, _leaguePollMap = {}, _webPollMap = {};
@@ -1170,6 +1234,7 @@ function analyzeAll(){
           [['likes_total','likes'],['dislikes_total','dislikes'],['likes_posts','likes_posts'],['dislikes_posts','dislikes_posts'],['poll_votes','polls'],['match_votes','match']].forEach(([field,key])=>{
             t[dim+'_'+key]=metricTrend(ws,field);
           });
+          t[dim+'_chat_reactions'] = ws.weeks.map(w=>{ const r=ws.series[w]; return r && r.chat_reactions!=null ? r.chat_reactions : null; });
         });
         return t;
       })()
@@ -1196,6 +1261,22 @@ function analyzeAll(){
     };
   }
 
+  // ── WEB BOTS ESTIMATE (query 12316) — note only: report queries do NOT filter bots (team decision 2026-10-12) ──
+  if(loaded.bots){
+    const rows = loaded.bots;
+    const b = topRow(rows)('Web')[0];
+    // show only when the estimate is for the same month as the report
+    if(b && (!D.eng || !D.eng.weekStr || b.week_str===D.eng.weekStr)){
+      D.bots = {web: b, webApps: appRows(rows,'Web')};
+      // previous month's estimate (only if that exact month is loaded) — MoM in the drill-down
+      const prevM = monthFromIndex(monthIndex(b.week_str)-1);
+      [b, ...D.bots.webApps].forEach(r=>{
+        const p = rows.find(x=>x.dimension==='Web' && x.app_name===r.app_name && x.week_str===prevM);
+        if(p) r.bots_est_prevwk = p.bots_est;
+      });
+    }
+  }
+
   // ── Attach Cyrillic/West breakdown onto each section's Clubs per-app rows (DA-320) ──
   attachLang(D.eng    && D.eng.clubApps,    'engagement');
   attachLang(D.ret    && D.ret.clubApps,    'retention');
@@ -1211,6 +1292,13 @@ function analyzeAll(){
   D.highlights = findHighlights(D);
   D.structural = findStructuralInsights(D);
   D.deepAnalysis = generateDeepAnalysis(D);
+  if(D.bots){
+    const b = D.bots.web;
+    const worst = [...D.bots.webApps].sort((x,y)=>n(y.bots_est)-n(x.bots_est))[0];
+    const worstTxt = worst ? ` Найбільше на ${worst.app_name}: ~${fmtBig(worst.bots_est)} з ${fmtBig(worst.wau_raw)} (${fmt(worst.bots_pct)}%).` : '';
+    D.deepAnalysis.unshift({color:'#fbbf24', title:`Web: у цифрах є боти — приблизно ${fmtBig(b.bots_est)} з ${fmtBig(b.wau_raw)} MAU (${fmt(b.bots_pct)}%)`,
+      body:`Оцінка наближена.${worstTxt} Запити звіту ботів не відфільтровують, тому MAU, нові користувачі, повернення активних юзерів і сесії Web, а також алерти про їх ріст чи спад читайте з цією поправкою. Серед нових користувачів Web ботів приблизно ${fmtBig(b.new_bots_est)} з ${fmtBig(b.new_raw)}.`});
+  }
 
   return D;
 }
@@ -1304,6 +1392,23 @@ function generateAlerts(D){
   // Найгірша апка виміру за MoM MAU поточного місяця (той самий патерн, що вже є в single-month MAU-порогах)
   // Сортуємо за абсолютною зміною (wau - wau_prev), не за %, щоб не обирати дрібну апку з випадково гіршим MoM% замість реального драйвера
   function worstApp(apps){ return apps && apps.length ? [...apps].sort((a,b)=>(n(a.wau)-n(a.wau_prev))-(n(b.wau)-n(b.wau_prev)))[0] : null; }
+  // Найгірша апка за ТЕ САМЕ вікно, що й streak-алерт (перша→остання точка вікна), а не лише за останній місяць —
+  // інакше в "N-й місяць поспіль" драйвером виходить апка, що просіла лише цього місяця. Повертає {app_name, abs, pct}.
+  // Рядки Cyrillic/West (lang_group) відкидаються — як _ALL() в analyzeAll, з яких і рахуються тренди.
+  function worstAppInStreak(rows, dimField, dimValue, field, values, s){
+    if(!rows || !rows.length || !values) return null;
+    rows = rows.filter(r=>!r.lang_group || r.lang_group==='ALL');
+    const weeks = lastWeeks(rows);
+    const idx = values.map((v,i)=>v!=null?i:-1).filter(i=>i>=0).slice(-(s.weeksInARow+1));
+    if(idx.length<2) return null;
+    const wFirst = weeks[idx[0]], wLast = weeks[idx[idx.length-1]];
+    const first = {};
+    rows.forEach(r=>{ if(r[dimField]===dimValue && r.app_name!=='' && r.week_str===wFirst) first[r.app_name]=n(r[field]); });
+    const cand = rows.filter(r=>r[dimField]===dimValue && r.app_name!=='' && r.week_str===wLast && first[r.app_name]!=null)
+      .map(r=>{ const v1=first[r.app_name], v2=n(r[field]); return {app_name:r.app_name, abs:v2-v1, pct:v1>0?(v2-v1)/v1*100:null}; });
+    return cand.length ? cand.sort((a,b)=>a.abs-b.abs)[0] : null;
+  }
+  function streakWorstStr(w, monthsN){ return w ? ` — найбільший внесок за ${monthsN} місяці: ${w.app_name} (${fmtBig(w.abs)}${w.pct!=null?', '+pct(w.pct):''})` : ''; }
   // Пости vs коментарі — яка поверхня домінує в likes цього виміру (щоб текст алерту сам пояснював, що саме впало)
   function dominantSurfaceTxt(dim){
     const c = D.react && D.react[dim];
@@ -1329,8 +1434,7 @@ function generateAlerts(D){
         const color = rp!=null && Math.abs(rp)>5 ? 'red' : 'gray';
         const full = fullRelPct(t.clubs_wau);
         const ctx = full!=null && full>0 ? `, але загалом за ${t.clubs_wau.filter(v=>v!=null).length} місяці +${full.toFixed(1)}% — корекція після зростання` : '';
-        const worst = color==='red' ? worstApp(D.eng.clubApps) : null;
-        const worstStr = worst ? ` — найбільший внесок: ${worst.app_name} (${fmtBig(n(worst.wau)-n(worst.wau_prev))}, ${pct(worst.wau_wow_pct)})` : '';
+        const worstStr = color==='red' ? streakWorstStr(worstAppInStreak(loaded.engagement,'dimension','Clubs','wau',t.clubs_wau,clubsWauStreak), clubsWauStreak.weeksInARow+1) : '';
         alerts.push({type:color, text:`Clubs MAU поступово слабшає ${clubsWauStreak.weeksInARow+1}-й місяць поспіль${mag}${ctx}${worstStr}`});
         regStreak('clubs_wau', alerts[alerts.length-1]);
       }
@@ -1353,8 +1457,7 @@ function generateAlerts(D){
         const isCorrection = full!=null && full>0;
         const color = isCorrection ? 'gray' : (rp!=null && Math.abs(rp)>5 ? 'red' : 'gray');
         const ctx = isCorrection ? `, але загалом за ${t.flagman_wau.filter(v=>v!=null).length} місяці +${full.toFixed(1)}% — корекція після зростання` : '';
-        const worst = color==='red' ? worstApp(D.eng.flagmanApps) : null;
-        const worstStr = worst ? ` — найбільший внесок: ${worst.app_name} (${fmtBig(n(worst.wau)-n(worst.wau_prev))}, ${pct(worst.wau_wow_pct)})` : '';
+        const worstStr = color==='red' ? streakWorstStr(worstAppInStreak(loaded.engagement,'dimension','Flagman','wau',t.flagman_wau,flagmanWauStreak), flagmanWauStreak.weeksInARow+1) : '';
         alerts.push({type:color, text:`Flagman MAU поступово знижується ${flagmanWauStreak.weeksInARow+1}-й місяць поспіль${mag}${ctx}${worstStr}`});
         regStreak('flagman_wau', alerts[alerts.length-1]);
       }
@@ -1373,8 +1476,7 @@ function generateAlerts(D){
         const isCorrection = full!=null && full>0;
         const color = isCorrection ? 'gray' : (rp!=null && Math.abs(rp)>5 ? 'red' : 'gray');
         const ctx = isCorrection ? `, але загалом за ${t.league_wau.filter(v=>v!=null).length} місяці +${full.toFixed(1)}% — корекція після зростання` : '';
-        const worst = color==='red' ? worstApp(D.eng.leagueApps) : null;
-        const worstStr = worst ? ` — найбільший внесок: ${worst.app_name} (${fmtBig(n(worst.wau)-n(worst.wau_prev))}, ${pct(worst.wau_wow_pct)})` : '';
+        const worstStr = color==='red' ? streakWorstStr(worstAppInStreak(loaded.engagement,'dimension','League','wau',t.league_wau,leagueWauStreak), leagueWauStreak.weeksInARow+1) : '';
         alerts.push({type:color, text:`League MAU поступово знижується ${leagueWauStreak.weeksInARow+1}-й місяць поспіль${mag}${ctx}${worstStr}`});
         regStreak('league_wau', alerts[alerts.length-1]);
       }
@@ -1386,13 +1488,12 @@ function generateAlerts(D){
       const mag = rp!=null ? ` (${streakFromTo(t.web_wau,webWauStreak,fmtBig)}, ${rp>0?'+':''}${rp.toFixed(1)}% за ${webWauStreak.weeksInARow+1} місяці)` : '';
       if(webWauStreak.direction<0){
         const color = rp!=null && Math.abs(rp)>5 ? 'red' : 'gray';
-        const worst = color==='red' ? worstApp(D.eng.webApps) : null;
-        const worstStr = worst ? ` — найбільший внесок: ${worst.app_name} (${fmtBig(n(worst.wau)-n(worst.wau_prev))}, ${pct(worst.wau_wow_pct)})` : '';
-        alerts.push({type:color, text:`Web MAU знижується ${webWauStreak.weeksInARow+1}-й місяць поспіль${mag}${worstStr}`});
+        const worstStr = color==='red' ? streakWorstStr(worstAppInStreak(loaded.engagement,'dimension','Web','wau',t.web_wau,webWauStreak), webWauStreak.weeksInARow+1) : '';
+        alerts.push({type:color, text:`Web MAU знижується ${webWauStreak.weeksInARow+1}-й місяць поспіль${mag}${botAdjSuffix(t.web_wau, D.eng.weeks, webWauStreak, 'bots_est')}${worstStr}`});
         regStreak('web_wau', alerts[alerts.length-1]);
       }
       if(webWauStreak.direction>0){
-        alerts.push({type:'green', text:`Web MAU росте ${webWauStreak.weeksInARow+1}-й місяць поспіль${mag}`});
+        alerts.push({type:'green', text:`Web MAU росте ${webWauStreak.weeksInARow+1}-й місяць поспіль${mag}${botAdjSuffix(t.web_wau, D.eng.weeks, webWauStreak, 'bots_est')}`});
         regStreak('web_wau', alerts[alerts.length-1]);
       }
     }
@@ -1449,7 +1550,7 @@ function generateAlerts(D){
       const rd = streakDelta(t.web_retention, webRetStreak);
       const rdStr = rd!=null ? ` (${rd.toFixed(1)}pp за ${webRetStreak.weeksInARow+1} місяці)` : '';
       const color = rd!=null && Math.abs(rd)>3 ? 'red' : 'gray';
-      alerts.push({type:color, text:`Web: повернення активних юзерів знижується ${webRetStreak.weeksInARow+1}-й місяць поспіль${rdStr}`});
+      alerts.push({type:color, text:`Web: повернення активних юзерів знижується ${webRetStreak.weeksInARow+1}-й місяць поспіль${rdStr}${loaded.bots?WEB_BOTS_NOTE:''}`});
       regStreak('web_retention', alerts[alerts.length-1]);
     }
   }
@@ -1530,12 +1631,13 @@ function generateAlerts(D){
       const mag = rp!=null ? ` (${streakFromTo(t[key],s,fmtBig)}, ${rp>0?'+':''}${rp.toFixed(1)}% за ${s.weeksInARow+1} місяці)` : '';
       if(s.direction<0){
         const color = rp!=null && Math.abs(rp)>5 ? 'red' : 'gray';
-        const worst = color==='red' ? worstInstallApp(apps) : null;
-        const worstStr = worst ? ` — найбільший внесок: ${worst.app_name} (${fmtBig(worst.abs)}, ${pct(worst.wow)})` : '';
-        alerts.push({type:color, text:`${label} ${word} знижуються ${s.weeksInARow+1}-й місяць поспіль${mag}${worstStr}`});
+        const worstStr = color==='red' ? streakWorstStr(worstAppInStreak(loaded.retention,'grp',label,'installs',t[key],s), s.weeksInARow+1) : '';
+        const botStr = dim==='web' ? botAdjSuffix(t[key], D.ret.weeks, s, 'new_bots_est') : '';
+        alerts.push({type:color, text:`${label} ${word} знижуються ${s.weeksInARow+1}-й місяць поспіль${mag}${botStr}${worstStr}`});
         regStreak(key, alerts[alerts.length-1]);
       } else {
-        alerts.push({type:'green', text:`${label} ${word} ростуть ${s.weeksInARow+1}-й місяць поспіль${mag}`});
+        const botStr = dim==='web' ? botAdjSuffix(t[key], D.ret.weeks, s, 'new_bots_est') : '';
+        alerts.push({type:'green', text:`${label} ${word} ростуть ${s.weeksInARow+1}-й місяць поспіль${mag}${botStr}`});
         regStreak(key, alerts[alerts.length-1]);
       }
     });
@@ -1587,18 +1689,20 @@ function generateAlerts(D){
       regStreak('flagman_comments', alerts[alerts.length-1]);
     }
 
-    const leagueCommentsStreak = streak(t.league_comments);
-    if(leagueCommentsStreak.weeksInARow>=2 && leagueCommentsStreak.direction<0){
-      const rp = streakRelPct(t.league_comments, leagueCommentsStreak);
-      const mag = rp!=null ? ` (${streakFromTo(t.league_comments,leagueCommentsStreak,fmtBig)}, ${rp.toFixed(1)}% за ${leagueCommentsStreak.weeksInARow+1} місяці)` : '';
-      alerts.push({type:'gray', text:`League comments поступово знижуються ${leagueCommentsStreak.weeksInARow+1}-й місяць поспіль${mag}`});
-      regStreak('league_comments', alerts[alerts.length-1]);
-    }
-    if(leagueCommentsStreak.weeksInARow>=2 && leagueCommentsStreak.direction>0){
-      const rp = streakRelPct(t.league_comments, leagueCommentsStreak);
-      const mag = rp!=null ? ` (${streakFromTo(t.league_comments,leagueCommentsStreak,fmtBig)}, +${rp.toFixed(1)}% за ${leagueCommentsStreak.weeksInARow+1} місяці)` : '';
-      alerts.push({type:'green', text:`League comments ростуть ${leagueCommentsStreak.weeksInARow+1}-й місяць поспіль${mag}`});
-      regStreak('league_comments', alerts[alerts.length-1]);
+    if(t.league_comments){
+      const leagueCommentsStreak = streak(t.league_comments);
+      if(leagueCommentsStreak.weeksInARow>=2 && leagueCommentsStreak.direction<0){
+        const rp = streakRelPct(t.league_comments, leagueCommentsStreak);
+        const mag = rp!=null ? ` (${streakFromTo(t.league_comments,leagueCommentsStreak,fmtBig)}, ${rp.toFixed(1)}% за ${leagueCommentsStreak.weeksInARow+1} місяці)` : '';
+        alerts.push({type:'gray', text:`League comments поступово знижуються ${leagueCommentsStreak.weeksInARow+1}-й місяць поспіль${mag}`});
+        regStreak('league_comments', alerts[alerts.length-1]);
+      }
+      if(leagueCommentsStreak.weeksInARow>=2 && leagueCommentsStreak.direction>0){
+        const rp = streakRelPct(t.league_comments, leagueCommentsStreak);
+        const mag = rp!=null ? ` (${streakFromTo(t.league_comments,leagueCommentsStreak,fmtBig)}, +${rp.toFixed(1)}% за ${leagueCommentsStreak.weeksInARow+1} місяці)` : '';
+        alerts.push({type:'green', text:`League comments ростуть ${leagueCommentsStreak.weeksInARow+1}-й місяць поспіль${mag}`});
+        regStreak('league_comments', alerts[alerts.length-1]);
+      }
     }
 
     const webCommentsStreak = streak(t.web_comments);
@@ -1649,12 +1753,14 @@ function generateAlerts(D){
       regStreak('clubs_threads', alerts[alerts.length-1]);
     }
 
-    const leagueThreadsStreak = streak(t.league_threads);
-    if(leagueThreadsStreak.weeksInARow>=2 && leagueThreadsStreak.direction>0){
-      const rp = streakRelPct(t.league_threads, leagueThreadsStreak);
-      const mag = rp!=null ? ` (${streakFromTo(t.league_threads,leagueThreadsStreak,fmtBig)}, +${rp.toFixed(1)}% за ${leagueThreadsStreak.weeksInARow+1} місяці)` : '';
-      alerts.push({type:'green', text:`League threads ростуть ${leagueThreadsStreak.weeksInARow+1}-й місяць поспіль${mag} — формат набирає обертів`});
-      regStreak('league_threads', alerts[alerts.length-1]);
+    if(t.league_threads){
+      const leagueThreadsStreak = streak(t.league_threads);
+      if(leagueThreadsStreak.weeksInARow>=2 && leagueThreadsStreak.direction>0){
+        const rp = streakRelPct(t.league_threads, leagueThreadsStreak);
+        const mag = rp!=null ? ` (${streakFromTo(t.league_threads,leagueThreadsStreak,fmtBig)}, +${rp.toFixed(1)}% за ${leagueThreadsStreak.weeksInARow+1} місяці)` : '';
+        alerts.push({type:'green', text:`League threads ростуть ${leagueThreadsStreak.weeksInARow+1}-й місяць поспіль${mag} — формат набирає обертів`});
+        regStreak('league_threads', alerts[alerts.length-1]);
+      }
     }
 
     const webThreadsStreak = streak(t.web_threads);
@@ -2005,8 +2111,8 @@ function generateAlerts(D){
     if(n(f.retention_wow_pp)>1) mergeOrPush('flagman_retention', 'green', `Flagman: повернення активних юзерів покращилось: ${pp(f.retention_wow_pp)} MoM`, ` (цього місяця: ${pp(f.retention_wow_pp)})`);
     if(l && n(l.retention_wow_pp)<-2) mergeOrPush('league_retention', 'gray', `League: повернення активних юзерів ${pp(l.retention_wow_pp)} MoM`, ` (цього місяця: ${pp(l.retention_wow_pp)})`);
     if(l && n(l.retention_wow_pp)>1) mergeOrPush('league_retention', 'green', `League: повернення активних юзерів покращилось: ${pp(l.retention_wow_pp)} MoM`, ` (цього місяця: ${pp(l.retention_wow_pp)})`);
-    if(w && n(w.retention_wow_pp)<-3) mergeOrPush('web_retention', 'gray', `Web: повернення активних юзерів ${pp(w.retention_wow_pp)} MoM`, ` (цього місяця: ${pp(w.retention_wow_pp)})`);
-    if(w && n(w.retention_wow_pp)>3) mergeOrPush('web_retention', 'green', `Web: повернення активних юзерів покращилось: ${pp(w.retention_wow_pp)} MoM`, ` (цього місяця: ${pp(w.retention_wow_pp)})`);
+    if(w && n(w.retention_wow_pp)<-3) mergeOrPush('web_retention', 'gray', `Web: повернення активних юзерів ${pp(w.retention_wow_pp)} MoM${loaded.bots?WEB_BOTS_NOTE:''}`, ` (цього місяця: ${pp(w.retention_wow_pp)})`);
+    if(w && n(w.retention_wow_pp)>3) mergeOrPush('web_retention', 'green', `Web: повернення активних юзерів покращилось: ${pp(w.retention_wow_pp)} MoM${loaded.bots?WEB_BOTS_NOTE:''}`, ` (цього місяця: ${pp(w.retention_wow_pp)})`);
     if(w && n(w.d1_wow_pp)<-2) alerts.push({type:'gray', text:`Web D1 retention: ${pp(w.d1_wow_pp)} MoM`});
   }
 
@@ -2096,9 +2202,10 @@ function generateAlerts(D){
   }
 
   if(D.fnew){
-    const c=D.fnew.clubs, f=D.fnew.flagman;
+    const c=D.fnew.clubs, f=D.fnew.flagman, l=D.fnew.league;
     if(n(c.reacted_wow_pp)<-2) alerts.push({type:'red', text:`New users Clubs: конверсія Install→Reacted ${pp(c.reacted_wow_pp)} — залучення нових юзерів погіршується`});
     if(n(f.reacted_wow_pp)>2) alerts.push({type:'green', text:`New users Flagman: конверсія Install→Reacted ${pp(f.reacted_wow_pp)} — залучення нових юзерів покращується`});
+    if(l && n(l.reacted_wow_pp)>2) alerts.push({type:'green', text:`New users League: конверсія Install→Reacted ${pp(l.reacted_wow_pp)} — залучення нових юзерів покращується`});
   }
 
   const order = {red:0, green:1, gray:2};
@@ -2213,6 +2320,7 @@ function renderReport(D){
         <div class="mr"><span class="ml">QAU trailing (3міс)</span><span class="mv drill-trigger" onclick="openDrill('QAU trailing (3міс)','${label}', window.reportData.eng.${appsKeyMap[dim]}, 'mau_trailing', {})">${fmtBig(r.mau_trailing)}</span></div>
         <div class="mr"><span class="ml">Sticky MAU/QAU</span><span class="mv drill-trigger" onclick="openDrill('Sticky MAU/QAU','${label}', window.reportData.eng.${appsKeyMap[dim]}, 'wau_mau_pct', {isPct:true})">${fmt(r.wau_mau_pct)}%</span></div>
         ${D.eng.sessionsSource ? `<div class="mr"><span class="ml">Sessions</span><span class="mv drill-trigger" onclick="openDrill('Sessions','${label}', window.reportData.eng.${appsKeyMap[dim]}, 'sessions', {wowField:'sessions_wow_pct'})">${fmtBig(r.sessions)} <span class="${colorClass(r.sessions_wow_pct)}">${pct(r.sessions_wow_pct)}</span></span></div>` : `<div class="mr" title="Завантажте CSV з query 12179 (Monthly_Sessions) — старі SDK-сесії з 11856 більше не використовуються"><span class="ml">Sessions</span><span class="mv" style="color:#6b7280">— немає файлу 12179</span></div>`}
+        ${dim==='web'&&D.bots?`<div class="mr"><span class="ml">Боти у MAU (оцінка)</span><span class="mv" style="color:#fbbf24" title="Приблизна кількість ботів у MAU Web. Запити звіту їх не відфільтровують."><span class="drill-trigger" onclick="openDrill('Боти у MAU (оцінка)','${label}', window.reportData.bots.webApps, 'bots_est', {prevField:'bots_est_prevwk'})">~${fmtBig(D.bots.web.bots_est)}</span> · <span class="drill-trigger" onclick="openDrill('Частка ботів у MAU (оцінка)','${label}', window.reportData.bots.webApps, 'bots_pct', {isPct:true})">${fmt(D.bots.web.bots_pct)}%</span></span></div>`:''}
         ${topApp?`<div style="border-top:1px solid #252836;margin:10px 0"></div><div class="mr"><span class="ml">${topLabelMap[dim]}</span><span class="mv" style="font-size:11px">${topApp.app_name} &nbsp;${fmtBig(topApp.wau)} <span class="${colorClass(topApp.wau_wow_pct)}">${pct(topApp.wau_wow_pct)}</span> <span style="color:#6b7280;font-size:10px">${n(r.wau)>0?(n(topApp.wau)/n(r.wau)*100).toFixed(0)+'% MAU':''}</span></span></div>`:''}
       </div>`;
     });
@@ -2223,7 +2331,11 @@ function renderReport(D){
       const apps = (D.eng[appsKeyMap[cfg.dim]]||[]).slice().sort((a,b)=>n(b.wau)-n(a.wau));
       const list = cfg.limit ? apps.slice(0,cfg.limit) : apps;
       html += `<div class="card"><div class="ct" style="color:${gc[cfg.dim]}">${cfg.lbl}</div>`;
-      list.forEach(r=>{ html += `<div class="mr"><span class="ml" style="color:#e8eaf0">${r.app_name}</span><span class="mv">${fmtBig(r.wau)} <span class="${colorClass(r.wau_wow_pct)}">${pct(r.wau_wow_pct)}</span></span></div>`; });
+      list.forEach(r=>{
+        const bot = cfg.dim==='web' && D.bots ? D.bots.webApps.find(x=>x.app_name===r.app_name) : null;
+        const botTxt = bot ? ` <span style="color:#fbbf24;font-size:10px" title="Приблизна частка ботів у MAU сайту">боти ~${fmt(bot.bots_pct)}%</span>` : '';
+        html += `<div class="mr"><span class="ml" style="color:#e8eaf0">${r.app_name}${botTxt}</span><span class="mv">${fmtBig(r.wau)} <span class="${colorClass(r.wau_wow_pct)}">${pct(r.wau_wow_pct)}</span></span></div>`;
+      });
       html += '</div>';
     });
     html += '</div>';
@@ -2327,6 +2439,7 @@ function renderReport(D){
       {lbl:'Users with Reactions', key:'reaction'},
       {lbl:'Users with Follows',   key:'follow'},
       {lbl:'Poll/Match voters',    key:'poll_match'},
+      {lbl:'Chat reactors',        key:'chat_reaction'},
     ];
     gcArr.forEach(([dim,lbl])=>{
       const r=D.active[dim]||{};
@@ -2363,12 +2476,14 @@ function renderReport(D){
       {lbl:'Users with Reactions',   key:'reaction',     totalLabel:'реакцій всього', total:dim=>D.react&&D.react[dim]?n(D.react[dim].likes_total)+n(D.react[dim].dislikes_total):null},
       {lbl:'Users with Follows',     key:'follow',       totalLabel:'підписок всього', total:dim=>D.active&&D.active[dim]?n(D.active[dim].follow_total):null},
       {lbl:'Poll/Match voters',      key:'poll_match',   totalLabel:'голосів всього', total:dim=>D.react&&D.react[dim]?n(D.react[dim].poll_votes)+n(D.react[dim].match_votes):null},
+      {lbl:'Chat reactors',          key:'chat_reaction', totalLabel:'реакцій у чатах всього (iOS з 30.09, Android з 26.10)', total:dim=>D.react&&D.react[dim]&&D.react[dim].chat_reactions!=null?D.react[dim].chat_reactions:null},
     ];
     activeRows.forEach(rd=>{
       html += '<div style="display:grid;grid-template-columns:150px repeat(4,1fr);gap:8px;margin-bottom:8px">';
       html += `<div style="display:flex;align-items:center;font-size:10px;color:#9ca3af">${rd.lbl}</div>`;
       gcArr.forEach(([dim,lbl])=>{
         const r=D.active[dim]||{};
+        if(r[rd.key+'_pct']===undefined){ html += `<div style="background:#1e2130;border-radius:8px;padding:8px 12px;display:flex;align-items:center;justify-content:center;color:#4b5563;font-size:11px">N/A</div>`; return; }
         const pctVal=n(r[rd.key+'_pct']);
         const catUsers=n(r[rd.key+'_users']), catWaus=n(r.waus);
         const wowPP=r[rd.key+'_wow_pp'];
@@ -2472,11 +2587,12 @@ function renderReport(D){
       {lbl:'% дизлайків', tf:'dislike_share', field:null, wowField:null, vf:dim=>{ const r=D.react[dim], l=n(r.likes_posts),d=n(r.dislikes_posts), total=l+d; const share=total>0?d/total*100:null; return {val:share!=null?share.toFixed(1)+'%':'N/A',wow:null,warn:share!=null&&share>18}; }},
       {lbl:'Content-опитування', tf:'polls', field:'poll_votes', wowField:'polls_wow_pct', vf:dim=>({val:fmtBig(n(D.react[dim].poll_votes)),      wow:n(D.react[dim].polls_wow_pct)})},
       {lbl:'Хто переможе? (матчі)', tf:'match', field:'match_votes', wowField:'match_votes_wow_pct', vf:dim=>({val:fmtBig(n(D.react[dim].match_votes)),      wow:n(D.react[dim].match_votes_wow_pct)})},
+      {lbl:'Реакції в чатах', tf:'chat_reactions', field:'chat_reactions', wowField:'chat_reactions_wow_pct', vf:dim=>{ const r=D.react[dim]; if(r.chat_reactions==null) return {val:'N/A',wow:null}; const w=r.chat_reactions_wow_pct; return {val:fmtBig(r.chat_reactions), wow:(w!=null&&w!=='')?n(w):null, tip:`👍 ${fmtBig(n(r.chat_likes))} · 👎 ${fmtBig(n(r.chat_dislikes))} · ${fmtBig(n(r.chat_reacting_users))} юзерів (iOS з 30.09, Android з 26.10)`}; }},
     ].forEach(rd=>{
       html += '<div style="display:grid;grid-template-columns:130px repeat(4,1fr);gap:8px;margin-bottom:6px">';
       html += `<div style="display:flex;align-items:center;font-size:10px;color:#9ca3af">${rd.lbl}</div>`;
       gcArr.forEach(([dim,lbl])=>{
-        const {val,wow,warn}=rd.vf(dim);
+        const {val,wow,warn,tip}=rd.vf(dim);
         let tv;
         if(rd.tf==='dislike_share'){
           const lp=D.react.trends[dim+'_likes_posts'], dp=D.react.trends[dim+'_dislikes_posts'];
@@ -2486,7 +2602,7 @@ function renderReport(D){
         }
         const spark = tv ? sparkline(tv, gc[dim], 56, 20, D.react.weeks) : '';
         const cellAttrs = rd.field ? ` class="drill-trigger" onclick="openDrill('${rd.lbl}','${lbl}', window.reportData.react.${appsKeyMap[dim]}, '${rd.field}', {wowField:'${rd.wowField}'})"` : '';
-        html += `<div${cellAttrs} style="background:#1e2130;border-radius:8px;padding:8px 10px;border:1px solid #252836;display:flex;align-items:center;justify-content:space-between;gap:6px">
+        html += `<div${cellAttrs}${tip?` title="${tip}"`:''} style="background:#1e2130;border-radius:8px;padding:8px 10px;border:1px solid #252836;display:flex;align-items:center;justify-content:space-between;gap:6px">
           <div>
             <div style="font-family:monospace;font-size:13px;font-weight:700;color:${warn?'#f87171':'#fff'}">${val||'N/A'}</div>
             ${wow!=null?`<div style="font-family:monospace;font-size:10px;color:${wow>=0?'#4ade80':'#f87171'};margin-top:1px">${pct(wow)}</div>`:''}
@@ -2502,7 +2618,8 @@ function renderReport(D){
     html += '<div class="g4">';
     gcArr.forEach(([dim,lbl])=>{
       const rs=D.structural&&D.structural.reactionSplit&&D.structural.reactionSplit[dim];
-      html += `<div class="card"><div class="ct" style="color:${gc[dim]}">Де відбувається взаємодія (${lbl.toUpperCase()})</div>`;
+      const webReal = dim==='web' && D.webRoles && D.webRoles.applied;
+      html += `<div class="card"><div class="ct" style="color:${gc[dim]};display:flex;justify-content:space-between;align-items:center;gap:6px">Де відбувається взаємодія (${lbl.toUpperCase()})${webReal?'<span style="background:#1e2a44;color:#93c5fd;font-size:10px;font-weight:500;padding:1px 6px;border-radius:6px;letter-spacing:0;text-transform:none" title="Без акаунтів із роллю moderator_*">реальні</span>':''}</div>`;
       if(rs){
         const dom=rs.dominantSurface;
         const domShare = ({'коментарі':rs.likesCommentsShare,'пости':rs.likesPostsShare,'треди':rs.likesThreadsShare})[dom.name]||0;
@@ -2511,6 +2628,7 @@ function renderReport(D){
           <div class="mr"><span class="ml">Likes на постах</span><span class="mv drill-trigger" onclick="openDrill('Likes на постах','${lbl}', ${reactApps}, 'likes_posts', {})">${rs.likesPostsShare.toFixed(0)}%</span></div>
           ${rs.likesThreadsShare>=0.5?`<div class="mr"><span class="ml">Likes на тредах</span><span class="mv drill-trigger" onclick="openDrill('Likes на тредах','${lbl}', ${reactApps}, 'likes_threads', {})">${rs.likesThreadsShare.toFixed(0)}%</span></div>`:''}
           <div class="mr"><span class="ml">Dislikes на коментарях</span><span class="mv drill-trigger" onclick="openDrill('Dislikes на коментарях','${lbl}', ${reactApps}, 'dislikes_comments', {})">${rs.dislikesCommentsShare.toFixed(0)}%</span></div>
+          ${(()=>{ const cr=D.react&&D.react[dim]; if(!cr||cr.chat_reactions==null||!(cr.chat_reactions>0)) return ''; return `<div class="mr" title="Реакції в чатах (iOS з 30.09, Android з 26.10) — окремо, не входять у likes/dislikes вище і в їхні %"><span class="ml">Реакції в чатах</span><span class="mv drill-trigger" onclick="openDrill('Реакції в чатах','${lbl}', ${reactApps}, 'chat_reactions', {wowField:'chat_reactions_wow_pct'})">👍 ${fmtBig(n(cr.chat_likes))} · 👎 ${fmtBig(n(cr.chat_dislikes))}</span></div>`; })()}
           <div class="mr"><span class="ml">Likes на користувача</span><span class="mv drill-trigger" onclick="openDrill('Likes на користувача','${lbl}', ${reactApps}, r=>n(r.liking_users)>0?n(r.likes_total)/n(r.liking_users):0, {suffix:'×', showShare:false})">${rs.likesPerUser.toFixed(1)}×</span></div>
           <div class="mr"><span class="ml">Унікальних лайкерів</span><span class="mv drill-trigger" onclick="openDrill('Унікальних лайкерів','${lbl}', ${reactApps}, 'liking_users', {})">${fmtBig(rs.likingUsers)}</span></div>
           ${rs.pollVoters>0?`<div class="mr"><span class="ml">Унікальних голосуючих</span><span class="mv drill-trigger" onclick="openDrill('Унікальних голосуючих','${lbl}', ${reactApps}, 'poll_voters', {})">${fmtBig(rs.pollVoters)}</span></div>`:''}
@@ -2518,12 +2636,24 @@ function renderReport(D){
             <span style="color:#fbbf24;font-size:14px;flex-shrink:0">ℹ</span>
             <span style="font-size:11px;color:#fde68a;line-height:1.4">Основна арена взаємодії — ${dom.name} (${domShare.toFixed(0)}% лайків)</span>
           </div>`;
+        if(webReal){
+          const r = D.react.web;
+          const wowTxt = v => (v==null||v==='') ? '' : `<span style="font-family:monospace;font-size:10px;color:${n(v)>=0?'#4ade80':'#f87171'}">${pct(n(v))}</span>`;
+          const modLine = (title,likes,dislikes)=>`<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:11px"><span style="color:#9ca3af">${title}</span><span style="font-family:monospace;color:#d1d5db"><span class="drill-trigger" onclick="openDrill('Likes модераторів: ${title}','${lbl}', ${reactApps}, '${likes}', {})">👍 ${fmtBig(n(r[likes]))}</span> · <span class="drill-trigger" onclick="openDrill('Dislikes модераторів: ${title}','${lbl}', ${reactApps}, '${dislikes}', {})">👎 ${fmtBig(n(r[dislikes]))}</span></span></div>`;
+          html += `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed #374151">
+            <div style="font-size:11px;color:#9ca3af;margin-bottom:4px">Модератори (${fmtBig(n(r.mod_liking_users))} пристроїв), не входять у цифри вище</div>
+            <div style="padding:2px 0 4px;font-family:monospace;font-size:12px;color:#d1d5db"><span class="drill-trigger" onclick="openDrill('Likes модераторів','${lbl}', ${reactApps}, 'mod_likes_total', {wowField:'mod_likes_wow_pct'})">👍 ${fmtBig(n(r.mod_likes_total))} ${wowTxt(r.mod_likes_wow_pct)}</span> · <span class="drill-trigger" onclick="openDrill('Dislikes модераторів','${lbl}', ${reactApps}, 'mod_dislikes_total', {wowField:'mod_dislikes_wow_pct'})">👎 ${fmtBig(n(r.mod_dislikes_total))} ${wowTxt(r.mod_dislikes_wow_pct)}</span></div>
+            ${modLine('Пости','mod_likes_posts','mod_dislikes_posts')}${modLine('Коментарі','mod_likes_comments','mod_dislikes_comments')}${modLine('Треди','mod_likes_threads','mod_dislikes_threads')}
+          </div>`;
+        }
       } else {
         html += '<div style="color:#6b7280;font-size:12px">Немає даних</div>';
       }
       html += '</div>';
     });
     html += '</div>';
+    if(D.webRoles && D.webRoles.applied) html += '<div style="font-size:10px;color:#9ca3af;margin:6px 0 12px">Web: лайки й дизлайки лише реальних користувачів, без акаунтів із роллю moderator_*. Ролі — поточний стан: колишні редактори у старих місяцях рахуються як реальні.</div>';
+    if(D.webRoles && !D.webRoles.applied) html += `<div style="font-size:10px;color:#fbbf24;margin:6px 0 12px">Web: розділення на реальних користувачів і модераторів не застосовано, бо у файлі query 12317 бракує місяців: ${D.webRoles.missingWeeks.join(', ')}. Web показано разом із модераторами.</div>`;
     // Row 1c: голосування по дименшнах — Content-опитування + Хто переможе? в одній картці на Clubs/Flagman/Web
     html += '<div class="g4">';
     function voteList(appsArr, dim, color, field, wowField, trendMap, limit){
