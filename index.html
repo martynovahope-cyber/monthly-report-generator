@@ -953,6 +953,51 @@ function analyzeAll(){
     return rows.filter(r=>r['dimension']===dim && r['app_name']!=='' && r.week_str===currentWeek);
   }
 
+  // ── UGC за ролями (query 12317, колонки UGC з 08.12.2026; перенесено з weekly 28.12.2026) ──
+  // Коментарі й треди 11851 і пости 12012 включають редакцію (модератори й фантомні профілі). Якщо у файлі 12317
+  // є UGC-колонки за всі місяці, підміняємо цифри на реальних користувачів, а редакцію кладемо в ed_mod_* / ed_phantom_*.
+  // Картки, тренди, drill-down (і Cyrillic/West) та алерти далі рахують реальних. Бракує хоч одного місяця — нічого не
+  // підміняємо (тренд змішав би дві бази). Рядки копіюються; loaded після analyzeAll() відновлює той, хто її викликав.
+  if(loaded.webroles && (loaded.ugc || loaded.active)){
+    const rkey = r => [r.dimension, r.week_str, r.app_name||'', r.lang_group||'ALL'].join('|');
+    const rmap = {};
+    loaded.webroles.forEach(r=>{ if(r.real_threads!==undefined && r.real_threads!==null && r.real_threads!=='') rmap[rkey(r)] = r; });
+    const isTop = r => !r.app_name && (!r.lang_group || r.lang_group==='ALL');
+    const missing = [...new Set([...(loaded.ugc||[]), ...(loaded.active||[])].filter(r=>isTop(r) && !rmap[rkey(r)]).map(r=>r.week_str))].sort();
+    D.ugcRoles = {missingWeeks: missing, applied: missing.length===0};
+    const POSTS_FROM = '2026-07-01';
+    if(D.ugcRoles.applied){
+      const momOf = (cur,prev) => n(prev)>0 ? Math.round((n(cur)-n(prev))/n(prev)*1000)/10 : '';
+      const pctOf = (u,w) => n(w)>0 ? Math.round(n(u)/n(w)*10000)/100 : 0;
+      const ed = (r,m,col) => { r['ed_mod_'+col] = n(m['mod_'+col]); r['ed_phantom_'+col] = n(m['phantom_'+col]); r['ed_'+col] = r['ed_mod_'+col]+r['ed_phantom_'+col]; };
+      // рядка апки (або мови) у 12317 немає = за два місяці жодного коментаря, поста чи треду, тобто справжній 0
+      if(loaded.ugc) loaded.ugc = loaded.ugc.map(src=>{
+        const r = {...src}, m = rmap[rkey(src)] || {};
+        [['commentators','commentators','commentators_wow_pct'],['total_comments','comments','comments_wow_pct'],
+         ['thread_authors','thread_authors','thread_authors_wow_pct'],['threads_created','threads','threads_wow_pct']].forEach(([f,col,w])=>{
+          r[f] = n(m['real_'+col]); r[f+'_prev'] = n(m['real_'+col+'_prev']); r[w] = momOf(r[f], r[f+'_prev']);
+          ed(r,m,col);
+        });
+        return r;
+      });
+      if(loaded.active) loaded.active = loaded.active.map(src=>{
+        const r = {...src}, m = rmap[rkey(src)] || {};
+        [['post','post_authors'],['thread','thread_authors']].forEach(([cat,col])=>{
+          r[cat+'_users'] = n(m['real_'+col]); r[cat+'_users_prev'] = n(m['real_'+col+'_prev']);
+          r[cat+'_pct'] = pctOf(r[cat+'_users'], r.waus); r[cat+'_pct_prev'] = pctOf(r[cat+'_users_prev'], r.waus_prev);
+          r[cat+'_wow_pp'] = Math.round((r[cat+'_pct']-r[cat+'_pct_prev'])*100)/100;
+          ed(r,m,col);
+        });
+        r.post_total = n(m.real_posts); r.post_total_prev = n(m.real_posts_prev); r.post_total_wow_pct = momOf(r.post_total, r.post_total_prev);
+        ed(r,m,'posts');
+        // подія create_post/publish є з середини червня 2026: до липня постів «немає даних» (N/A і розрив тренду), а не 0
+        if(r.week_str <= POSTS_FROM) ['post_users_prev','post_pct_prev','post_wow_pp','post_total_prev','post_total_wow_pct'].forEach(f=>{ delete r[f]; });
+        if(r.week_str < POSTS_FROM) ['post_users','post_pct','post_total','ed_posts','ed_mod_posts','ed_phantom_posts'].forEach(f=>{ delete r[f]; });
+        return r;
+      });
+    }
+  }
+
   // ── Language split (Cyrillic/West, Clubs only — DA-320) ──────────────
   // Fork CSVs carry a `lang_group` column: rows with lang_group='ALL' (or blank)
   // are byte-identical to the pre-fork originals; forks add extra 'Cyrillic'/'West'
@@ -1130,6 +1175,9 @@ function analyzeAll(){
             t[dim+'_'+cat+'_users']=metricTrend(ws,cat+'_users');
           });
           t[dim+'_post_total']=metricTrend(ws,'post_total');
+          ['post_users','post_pct','post_total'].forEach(f=>{ // місяці без даних про пости — розрив, а не 0
+            t[dim+'_'+f] = t[dim+'_'+f].map((v,i)=>{ const row = ws.series[ws.weeks[i]]; return row && row[f]===undefined ? null : v; });
+          });
         });
         return t;
       })()
@@ -1190,6 +1238,7 @@ function analyzeAll(){
           c.liking_users = m.real_liking_users;
           c.disliking_users = m.real_disliking_users;
           c.mod_liking_users = m.mod_liking_users;
+          if(m.phantom_likes_total!==undefined){ c.phantom_likes_total = m.phantom_likes_total; c.phantom_dislikes_total = m.phantom_dislikes_total; }
           return c;
         });
       }
@@ -2447,7 +2496,7 @@ function renderReport(D){
       const hasWow=activeWow!=null && activeWow!=='';
       const tv=D.active.trends && D.active.trends[dim+'_active_pct'];
       const spark=tv?sparkline(tv,gc[dim],70,26,D.active.weeks):'';
-      const breakdownLines = activeTipCats.map(c=>`${c.lbl}: ${fmtBig(n(r[c.key+'_users']))}`).join('\n');
+      const breakdownLines = activeTipCats.map(c=>`${c.lbl}: ${r[c.key+'_users']===undefined?'немає даних':fmtBig(n(r[c.key+'_users']))}`).join('\n');
       const activeTip=`${fmtBig(activeUsers)} з ${fmtBig(activeWaus)} MAU\n\n${breakdownLines}`;
       html += `<div title="${activeTip}" class="drill-trigger" onclick="openDrill('Залучена аудиторія','${lbl}', window.reportData.active.${appsKeyMap[dim]}, 'active_pct', {wowField:'active_wow_pp', isPP:true, isPct:true})" style="background:#1e2130;border-radius:8px;padding:12px 14px">
         <div style="font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:${gc[dim]};margin-bottom:8px">${lbl}</div>
@@ -2502,6 +2551,7 @@ function renderReport(D){
       });
       html += '</div>';
     });
+    if(D.ugcRoles && D.ugcRoles.applied) html += '<div style="font-size:10px;color:#9ca3af;margin-top:4px">Thread authors і Post authors — лише реальні користувачі, без модераторів і фантомних профілів (query 12317, ClickHouse). Решта рядків і загальний % залученої аудиторії — з query 12012, разом із редакцією.</div>';
     html += '</div>';
   }
 
@@ -2531,6 +2581,7 @@ function renderReport(D){
       gcArr.forEach(([dim,lbl])=>{
         if(rd.src==='active'){
           if(!D.active){ html += `<div style="background:#1e2130;border-radius:8px;padding:8px 12px;display:flex;align-items:center;justify-content:center;color:#4b5563;font-size:11px">N/A</div>`; return; }
+          if((D.active[dim]||{})[rd.f]===undefined){ html += `<div style="background:#1e2130;border-radius:8px;padding:8px 12px;display:flex;align-items:center;justify-content:center;color:#4b5563;font-size:11px">N/A</div>`; return; }
           const r=D.active[dim]||{}, val=n(r[rd.f]), prev=n(r[rd.pf]);
           const wow=prev>0?(val-prev)/prev*100:null;
           const tv=D.active.trends&&D.active.trends[dim+'_'+(rd.tfActive||'post_users')];
@@ -2554,6 +2605,29 @@ function renderReport(D){
       html += '</div>';
     });
     html += '<div style="font-size:10px;color:#9ca3af;margin-top:4px">* Threads created via in-app navigation</div>';
+    if(D.ugcRoles && D.ugcRoles.applied){
+      // редакція (модератори й фантомні профілі): лише те, що опубліковано через сайт і апки; адмінка подій не шле
+      const edRows = [
+        {lbl:'Коментарі', src:'ugc', col:'comments'},
+        {lbl:'Пости', src:'active', col:'posts'},
+        {lbl:'Треди', src:'ugc', col:'threads'},
+      ];
+      html += '<div style="margin-top:10px;padding-top:8px;border-top:1px dashed #374151">';
+      html += '<div style="font-size:10px;color:#9ca3af;margin-bottom:6px">Редакція (через сайт і апки) — щонайменше; не входить у цифри вище. Модератори · фантоми</div>';
+      edRows.forEach(er=>{
+        html += '<div style="display:grid;grid-template-columns:120px repeat(4,1fr);gap:8px;margin-bottom:4px">';
+        html += `<div style="display:flex;align-items:center;font-size:10px;color:#9ca3af">${er.lbl}</div>`;
+        gcArr.forEach(([dim,lbl])=>{
+          const srcD=er.src==='active'?D.active:D.ugc, r=(srcD&&srcD[dim])||{};
+          const tot=n(r['ed_'+er.col]), md=n(r['ed_mod_'+er.col]), ph=n(r['ed_phantom_'+er.col]);
+          html += `<div style="text-align:center;font-family:monospace;font-size:11px;color:${tot?'#d1d5db':'#4b5563'}" title="Модератори ${fmtBig(md)} · фантоми ${fmtBig(ph)}">${tot?`${fmtBig(tot)} <span style="color:#6b7280">(${fmtBig(md)} · ${fmtBig(ph)})</span>`:'0'}</div>`;
+        });
+        html += '</div>';
+      });
+      html += '</div>';
+      html += '<div style="font-size:10px;color:#9ca3af;margin-top:6px">Коментарі, пости й треди та їхні автори — лише реальні користувачі, без модераторів (moderator_*) і фантомних профілів (phantom_profile); query 12317. Пост рахується там, де його опублікували (сайт чи апка); дані про пости є з липня 2026. Ролі — поточний стан: колишні редактори у старих місяцях рахуються як реальні. Подію без user_id віднесено до ролі за іншими акаунтами того ж пристрою; якщо не знайдено — рахується як реальний користувач. Пости й треди з адмінки подій не мають, тож редакція — нижня межа.</div>';
+    }
+    if(D.ugcRoles && !D.ugcRoles.applied) html += `<div style="font-size:10px;color:#fbbf24;margin-top:6px">Коментарі, пости й треди показано разом із редакцією (модератори й фантомні профілі): у файлі query 12317 бракує UGC-колонок за місяці ${D.ugcRoles.missingWeeks.join(', ')} (старий формат CSV або файл не завантажено).</div>`;
     html += '</div>';
     // Blog conversion × 3
     html += '<div class="g4">';
@@ -2619,7 +2693,7 @@ function renderReport(D){
     gcArr.forEach(([dim,lbl])=>{
       const rs=D.structural&&D.structural.reactionSplit&&D.structural.reactionSplit[dim];
       const webReal = dim==='web' && D.webRoles && D.webRoles.applied;
-      html += `<div class="card"><div class="ct" style="color:${gc[dim]};display:flex;justify-content:space-between;align-items:center;gap:6px">Де відбувається взаємодія (${lbl.toUpperCase()})${webReal?'<span style="background:#1e2a44;color:#93c5fd;font-size:10px;font-weight:500;padding:1px 6px;border-radius:6px;letter-spacing:0;text-transform:none" title="Без акаунтів із роллю moderator_*">реальні</span>':''}</div>`;
+      html += `<div class="card"><div class="ct" style="color:${gc[dim]};display:flex;justify-content:space-between;align-items:center;gap:6px">Де відбувається взаємодія (${lbl.toUpperCase()})${webReal?`<span style="background:#1e2a44;color:#93c5fd;font-size:10px;font-weight:500;padding:1px 6px;border-radius:6px;letter-spacing:0;text-transform:none" title="Без модераторів (moderator_*)${D.react.web.phantom_likes_total!==undefined?' і фантомних профілів (phantom_profile)':''}">реальні</span>`:''}</div>`;
       if(rs){
         const dom=rs.dominantSurface;
         const domShare = ({'коментарі':rs.likesCommentsShare,'пости':rs.likesPostsShare,'треди':rs.likesThreadsShare})[dom.name]||0;
@@ -2644,6 +2718,7 @@ function renderReport(D){
             <div style="font-size:11px;color:#9ca3af;margin-bottom:4px">Модератори (${fmtBig(n(r.mod_liking_users))} пристроїв), не входять у цифри вище</div>
             <div style="padding:2px 0 4px;font-family:monospace;font-size:12px;color:#d1d5db"><span class="drill-trigger" onclick="openDrill('Likes модераторів','${lbl}', ${reactApps}, 'mod_likes_total', {wowField:'mod_likes_wow_pct'})">👍 ${fmtBig(n(r.mod_likes_total))} ${wowTxt(r.mod_likes_wow_pct)}</span> · <span class="drill-trigger" onclick="openDrill('Dislikes модераторів','${lbl}', ${reactApps}, 'mod_dislikes_total', {wowField:'mod_dislikes_wow_pct'})">👎 ${fmtBig(n(r.mod_dislikes_total))} ${wowTxt(r.mod_dislikes_wow_pct)}</span></div>
             ${modLine('Пости','mod_likes_posts','mod_dislikes_posts')}${modLine('Коментарі','mod_likes_comments','mod_dislikes_comments')}${modLine('Треди','mod_likes_threads','mod_dislikes_threads')}
+            ${r.phantom_likes_total!==undefined?`<div style="font-size:11px;color:#9ca3af;margin-top:6px">Фантомні профілі, теж не входять: <span style="font-family:monospace;color:#d1d5db">👍 ${fmtBig(n(r.phantom_likes_total))} · 👎 ${fmtBig(n(r.phantom_dislikes_total))}</span></div>`:''}
           </div>`;
         }
       } else {
@@ -2652,7 +2727,7 @@ function renderReport(D){
       html += '</div>';
     });
     html += '</div>';
-    if(D.webRoles && D.webRoles.applied) html += '<div style="font-size:10px;color:#9ca3af;margin:6px 0 12px">Web: лайки й дизлайки лише реальних користувачів, без акаунтів із роллю moderator_*. Ролі — поточний стан: колишні редактори у старих місяцях рахуються як реальні.</div>';
+    if(D.webRoles && D.webRoles.applied) html += `<div style="font-size:10px;color:#9ca3af;margin:6px 0 12px">Web: лайки й дизлайки лише реальних користувачів, без акаунтів із роллю moderator_*${D.react.web&&D.react.web.phantom_likes_total!==undefined?' і фантомних профілів (phantom_profile)':''}. Ролі — поточний стан: колишні редактори у старих місяцях рахуються як реальні.</div>`;
     if(D.webRoles && !D.webRoles.applied) html += `<div style="font-size:10px;color:#fbbf24;margin:6px 0 12px">Web: розділення на реальних користувачів і модераторів не застосовано, бо у файлі query 12317 бракує місяців: ${D.webRoles.missingWeeks.join(', ')}. Web показано разом із модераторами.</div>`;
     // Row 1c: голосування по дименшнах — Content-опитування + Хто переможе? в одній картці на Clubs/Flagman/Web
     html += '<div class="g4">';
